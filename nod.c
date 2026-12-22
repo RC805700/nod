@@ -80,6 +80,8 @@ typedef struct {
 	uint64_t received;
 	uint8_t urgency;
 	char *app, *summary, *body;
+	Action actions[MAX_ACTIONS];
+	int nactions;
 } HistoryEntry;
 
 typedef struct {
@@ -754,6 +756,10 @@ history_drop(size_t index)
 	free(history[index].app);
 	free(history[index].summary);
 	free(history[index].body);
+	for (int i = 0; i < history[index].nactions; i++) {
+		free(history[index].actions[i].key);
+		free(history[index].actions[i].label);
+	}
 	--history_count;
 	memmove(history + index, history + index + 1, (history_count-index) * sizeof *history);
 	history[history_count] = (HistoryEntry){0};
@@ -781,7 +787,8 @@ history_text(const char *plain, size_t limit)
 }
 
 static void
-history_record(uint32_t id, int urgency, const char *app, const char *summary, const char *body, int transient)
+history_record(uint32_t id, int urgency, const char *app, const char *summary, const char *body,
+               const char *const *acts, int nacts, int transient)
 {
 	size_t previous = history_find(id);
 	if (previous < history_count)
@@ -794,8 +801,19 @@ history_record(uint32_t id, int urgency, const char *app, const char *summary, c
 		++history_count;
 		struct timespec now = {0};
 		clock_gettime(CLOCK_REALTIME, &now);
-		history[0] = (HistoryEntry){id, (uint64_t)now.tv_sec*1000000 + now.tv_nsec/1000, urgency,
-		                            history_text(app, 128), history_text(summary, 512), history_text(body, 2048)};
+		HistoryEntry *e = &history[0];
+		memset(e, 0, sizeof *e);
+		e->id = id;
+		e->received = (uint64_t)now.tv_sec*1000000 + now.tv_nsec/1000;
+		e->urgency = (uint8_t)urgency;
+		e->app = history_text(app, 128);
+		e->summary = history_text(summary, 512);
+		e->body = history_text(body, 2048);
+		for (int i = 0; i + 1 < nacts && e->nactions < MAX_ACTIONS; i += 2) {
+			Action *a = &e->actions[e->nactions++];
+			a->key = estrdup(acts[i]);
+			a->label = estrdup(acts[i + 1][0] ? acts[i + 1] : "Open");
+		}
 	}
 	state_changed(HISTORY_IFACE);
 }
@@ -825,6 +843,52 @@ history_list(DBusMessage *request)
 failed:
 	dbus_message_unref(reply);
 	return NULL;
+}
+
+static DBusMessage *
+history_list_detailed(DBusMessage *request)
+{
+	DBusMessage *reply = dbus_message_new_method_return(request);
+	if (!reply) return NULL;
+	DBusMessageIter args, list, entry, alist;
+	dbus_message_iter_init_append(reply, &args);
+	if (!dbus_message_iter_open_container(&args, DBUS_TYPE_ARRAY, "(utysssas)", &list))
+		goto failed;
+	for (size_t i = 0; i < history_count; ++i) {
+		const HistoryEntry *n = &history[i];
+		if (!dbus_message_iter_open_container(&list, DBUS_TYPE_STRUCT, NULL, &entry) ||
+		    !dbus_message_iter_append_basic(&entry, DBUS_TYPE_UINT32, &n->id) ||
+		    !dbus_message_iter_append_basic(&entry, DBUS_TYPE_UINT64, &n->received) ||
+		    !dbus_message_iter_append_basic(&entry, DBUS_TYPE_BYTE, &n->urgency) ||
+		    !dbus_message_iter_append_basic(&entry, DBUS_TYPE_STRING, &n->app) ||
+		    !dbus_message_iter_append_basic(&entry, DBUS_TYPE_STRING, &n->summary) ||
+		    !dbus_message_iter_append_basic(&entry, DBUS_TYPE_STRING, &n->body) ||
+		    !dbus_message_iter_open_container(&entry, DBUS_TYPE_ARRAY, "s", &alist))
+			goto failed;
+		for (int a = 0; a < n->nactions; a++) {
+			if (!dbus_message_iter_append_basic(&alist, DBUS_TYPE_STRING, &n->actions[a].key) ||
+			    !dbus_message_iter_append_basic(&alist, DBUS_TYPE_STRING, &n->actions[a].label)) {
+				dbus_message_iter_abandon_container(&entry, &alist);
+				goto failed;
+			}
+		}
+		if (!dbus_message_iter_close_container(&entry, &alist) ||
+		    !dbus_message_iter_close_container(&list, &entry))
+			goto failed;
+	}
+	if (dbus_message_iter_close_container(&args, &list)) return reply;
+failed:
+	dbus_message_unref(reply);
+	return NULL;
+}
+
+static int
+history_has_action(const HistoryEntry *n, const char *key)
+{
+	if (!key) return 0;
+	for (int i = 0; i < n->nactions; i++)
+		if (!strcmp(n->actions[i].key, key)) return 1;
+	return 0;
 }
 
 static void
@@ -1645,10 +1709,10 @@ handle_notify(DBusMessage *msg)
 		else suppressed_id = id;
 		if (!muted) {
 			if (transient) {
-				history_record(id, urgency, NULL, NULL, NULL, 1);
+				history_record(id, urgency, NULL, NULL, NULL, NULL, 0, 1);
 			} else {
 				char *app = strip_markup(app_name), *title = strip_markup(summary), *text = strip_markup(body);
-				history_record(id, urgency, app, title, text, 0);
+				history_record(id, urgency, app, title, text, acts, nacts, 0);
 				free(app);
 				free(title);
 				free(text);
@@ -1668,7 +1732,9 @@ handle_notify(DBusMessage *msg)
 		while (count_active() >= cfg.max_visible) {
 			int o = find_oldest();
 			if (o < 0) break;
-			dismiss(o, 2);
+			/* the oldest toast leaves the corner but the notification stays in
+			 * history: reason 1 (expired), not a user dismissal */
+			dismiss(o, 1);
 		}
 		if ((slot = find_free_slot()) < 0) { /* only exiting cards left: cut one short */
 			for (int i = 0; i < MAX_NOTIFS && slot < 0; i++)
@@ -1706,7 +1772,7 @@ handle_notify(DBusMessage *msg)
 	clock_gettime(CLOCK_MONOTONIC, &n->deadline_base);
 	n->active = 1;
 	dirty = 1;
-	history_record(id, urgency, n->app, n->summary, n->body, transient);
+	history_record(id, urgency, n->app, n->summary, n->body, acts, nacts, transient);
 	return id;
 }
 
@@ -1730,6 +1796,9 @@ static const char *introspect_xml =
 	"  </interface>\n"
 	"  <interface name=\"" HISTORY_IFACE "\">\n"
 	"    <method name=\"List\"><arg direction=\"out\" type=\"a(utysss)\"/></method>\n"
+	"    <method name=\"ListDetailed\"><arg direction=\"out\" type=\"a(utysssas)\"/></method>\n"
+	"    <method name=\"Invoke\"><arg direction=\"in\" type=\"u\"/><arg direction=\"in\" type=\"s\"/><arg direction=\"out\" type=\"b\"/></method>\n"
+	"    <method name=\"Dismiss\"><arg direction=\"in\" type=\"u\"/><arg direction=\"out\" type=\"b\"/></method>\n"
 	"    <method name=\"Remove\"><arg direction=\"in\" type=\"u\"/></method>\n"
 	"    <method name=\"Clear\"/>\n"
 	"    <signal name=\"Changed\"/>\n"
@@ -1797,6 +1866,32 @@ dbus_msg_handler(DBusConnection *c, DBusMessage *msg, void *ud)
 	} else if (!strcmp(iface, HISTORY_IFACE)) {
 		if (!strcmp(member, "List")) {
 			reply = history_list(msg);
+		} else if (!strcmp(member, "ListDetailed")) {
+			reply = history_list_detailed(msg);
+		} else if (!strcmp(member, "Invoke")) {
+			uint32_t id = 0; const char *key = NULL;
+			if (!dbus_message_get_args(msg, NULL, DBUS_TYPE_UINT32, &id, DBUS_TYPE_STRING, &key, DBUS_TYPE_INVALID))
+				return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
+			size_t index = history_find(id);
+			dbus_bool_t ok = index < history_count && history_has_action(&history[index], key);
+			if (ok) emit_action(id, key);
+			reply = dbus_message_new_method_return(msg);
+			if (reply) dbus_message_append_args(reply, DBUS_TYPE_BOOLEAN, &ok, DBUS_TYPE_INVALID);
+		} else if (!strcmp(member, "Dismiss")) {
+			uint32_t id = 0;
+			if (!dbus_message_get_args(msg, NULL, DBUS_TYPE_UINT32, &id, DBUS_TYPE_INVALID))
+				return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
+			int active = find_by_id(id);
+			size_t index = history_find(id);
+			dbus_bool_t ok = active >= 0 || index < history_count;
+			if (active >= 0) dismiss(active, 2);
+			if (index < history_count) {
+				history_drop(index);
+				state_changed(HISTORY_IFACE);
+				if (active < 0) emit_closed(id, 2);  /* expired earlier (reason 1): this dismissal is reason 2 */
+			}
+			reply = dbus_message_new_method_return(msg);
+			if (reply) dbus_message_append_args(reply, DBUS_TYPE_BOOLEAN, &ok, DBUS_TYPE_INVALID);
 		} else if (!strcmp(member, "Remove")) {
 			uint32_t id;
 			if (!dbus_message_get_args(msg, NULL, DBUS_TYPE_UINT32, &id, DBUS_TYPE_INVALID))
@@ -1808,6 +1903,15 @@ dbus_msg_handler(DBusConnection *c, DBusMessage *msg, void *ud)
 			}
 			reply = dbus_message_new_method_return(msg);
 		} else if (!strcmp(member, "Clear")) {
+			/* clear all is a user dismissal of every remembered or visible notification */
+			for (size_t i = 0; i < history_count; i++) {
+				uint32_t hid = history[i].id;
+				int active = find_by_id(hid);
+				if (active >= 0) { if (!notifs[active].closing) dismiss(active, 2); }
+				else emit_closed(hid, 2);
+			}
+			for (int i = 0; i < MAX_NOTIFS; i++)
+				if (notifs[i].active && !notifs[i].closing) dismiss(i, 2);
 			if (history_count) {
 				while (history_count) history_drop(history_count-1);
 				state_changed(HISTORY_IFACE);
@@ -1851,6 +1955,11 @@ dbus_msg_handler(DBusConnection *c, DBusMessage *msg, void *ud)
 			    DBUS_TYPE_UINT32, &id, DBUS_TYPE_INVALID);
 			int i = find_by_id(id);
 			if (i >= 0) dismiss(i, 3);
+			size_t hi = history_find(id);
+			if (hi < history_count) {
+				history_drop(hi);
+				state_changed(HISTORY_IFACE);
+			}
 			reply = dbus_message_new_method_return(msg);
 		} else {
 			return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;

@@ -79,7 +79,9 @@ during Do Not Disturb. Notifications from explicitly muted apps and those
 with the transient hint are excluded.
 The interface
 .Pa org.nod.History
-lets a tray applet list, remove, and clear entries.
+lets a tray applet list, remove, dismiss, and invoke entries and their stored
+actions: ListDetailed returns the actions, Invoke emits ActionInvoked for a
+stored action, and Dismiss drops an entry with NotificationClosed reason 2.
 History is cleared when the daemon exits.
 .Sh SUPPORTED HINTS
 .Bl -tag -width "urgency (byte)  "

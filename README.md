@@ -316,7 +316,18 @@ nod exits.
 
 On the notifications object, `org.nod.History.List` returns newest first as
 `a(utysss)`: notification ID, Unix time in microseconds, urgency, app, summary,
-and body. `Remove(u)` removes one entry and `Clear()` removes all entries.
+and body. `ListDetailed()` returns `a(utysssas)`: the same fields followed by
+the notification's actions as alternating action-key and label strings, so an
+applet can keep the notification's buttons after the toast is gone. `Invoke(u
+id, s key)` emits `ActionInvoked(id, key)` for one of its actions (the default
+action's key is `default`) and returns whether the action exists. `Dismiss(u
+id)` removes the entry and sends `NotificationClosed(id, 2)` as a user
+dismissal (also for an entry whose toast already expired with reason 1), so
+delete intents still fire. `Remove(u)` removes one entry, `Clear()` dismisses every visible or
+remembered notification (`NotificationClosed` reason 2) and empties the
+history, and `CloseNotification(id)` drops the entry too (an application
+cancelling or a click on an auto-cancel notification). A toast timing out or
+being pushed out by `max_visible` leaves its history entry and actions intact.
 `org.nod.History.Changed` and `org.nod.Dnd.Changed` signal state updates without
 including notification content.
 

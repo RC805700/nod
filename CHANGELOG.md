@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- History keeps each notification's actions. `org.nod.History.ListDetailed`
+  returns entries with their actions, `Invoke(id, key)` fires an action from
+  history, and `Dismiss(id)` removes an entry with `NotificationClosed` reason
+  2 (including entries whose toast already expired); `CloseNotification`
+  removes the history entry and `Clear` dismisses every visible or remembered
+  notification with reason 2. Toasts leaving the corner (timeout or
+  `max_visible`) no longer count as user dismissals, so their history entries
+  stay actionable.
+
 ## v0.3.1
 
 - Scale notification cards, controls, spacing, and point-sized text to the
