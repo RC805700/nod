@@ -643,8 +643,10 @@ check_xrm_change(int force)
 static void
 on_sigusr1(int sig) { (void)sig; reload = 1; }
 
-/* Restrict the window to the cards: input only with a compositor (cards are
- * drawn with real alpha), input and visuals without one. */
+/* Restrict the window to the cards. With a compositor the cards are drawn
+ * with real alpha; applying the same card mask as the bounding shape also
+ * lets compositors derive drop shadows from the visible cards instead of
+ * the full expanded stack window. */
 static void
 set_shape(int w, int h)
 {
@@ -683,8 +685,7 @@ set_shape(int w, int h)
 		}
 	}
 	XShapeCombineMask(dpy, xwin, ShapeInput, 0, 0, mask, ShapeSet);
-	if (!argb)
-		XShapeCombineMask(dpy, xwin, ShapeBounding, 0, 0, mask, ShapeSet);
+	XShapeCombineMask(dpy, xwin, ShapeBounding, 0, 0, mask, ShapeSet);
 	XFreeGC(dpy, gc);
 	XFreePixmap(dpy, mask);
 }
